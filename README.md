@@ -1,136 +1,76 @@
-# Whisper-WebUI
-A Gradio-based browser interface for [Whisper](https://github.com/openai/whisper). You can use it as an Easy Subtitle Generator!
+# CourseForge（课影工坊）
 
-![screen](https://github.com/user-attachments/assets/caea3afd-a73c-40af-a347-8d57914b1d0f)
+一个面向本地课程视频的转写、字幕导出、批量匹配和硬字幕烧录工作台。项目基于 [Whisper-WebUI](https://github.com/jhj0517/Whisper-WebUI) 定制，保留原有 Whisper、faster-whisper、翻译、VAD、UVR 和说话人分离能力。
 
+## 主要功能
 
+- TXT / SRT / WebVTT 多格式同时导出，转写只执行一次
+- 字幕按模型保存到 `outputs/subtitles/<model_name>/`
+- 单个视频硬字幕烧录，支持 SRT / VTT / ASS
+- 多视频与多字幕批量上传，按文件名主干自动匹配并逐个烧录
+- CPU / NVIDIA GPU / AV1 共 8 种编码方案
+- 单任务停止与批量停止，避免把未完成视频作为成功结果
+- 输出文件自动添加编码方案后缀并防止覆盖
+- 浅色课程视频处理工作台 UI，支持 1280px 居中布局
+- 页面防自动翻译，避免浏览器污染文件名和匹配结果
 
-## Notebook
-If you wish to try this on Colab, you can do it in [here](https://colab.research.google.com/github/jhj0517/Whisper-WebUI/blob/master/notebook/whisper-webui.ipynb)!
+## 编码方案
 
-# Feature
-- Select the Whisper implementation you want to use between :
-   - [openai/whisper](https://github.com/openai/whisper)
-   - [SYSTRAN/faster-whisper](https://github.com/SYSTRAN/faster-whisper) (used by default)
-   - [Vaibhavs10/insanely-fast-whisper](https://github.com/Vaibhavs10/insanely-fast-whisper)
-- Generate subtitles from various sources, including :
-  - Files
-  - Youtube
-  - Microphone
-- Currently supported subtitle formats : 
-  - SRT
-  - WebVTT
-  - txt ( only text file without timeline )
-- Speech to Text Translation 
-  - From other languages to English. ( This is Whisper's end-to-end speech-to-text translation feature )
-- Text to Text Translation
-  - Translate subtitle files using Facebook NLLB models
-  - Translate subtitle files using DeepL API
-- Pre-processing audio input with [Silero VAD](https://github.com/snakers4/silero-vad).
-- Pre-processing audio input to separate BGM with [UVR](https://github.com/Anjok07/ultimatevocalremovergui). 
-- Post-processing with speaker diarization using the [pyannote](https://huggingface.co/pyannote/speaker-diarization-3.1) model.
-   - To download the pyannote model, you need to have a Huggingface token and manually accept their terms in the pages below.
-      1. https://huggingface.co/pyannote/speaker-diarization-3.1
-      2. https://huggingface.co/pyannote/segmentation-3.0
+- CPU - libx264 兼容优先
+- CPU - libx264 极致压缩
+- CPU - libx265 高压缩
+- CPU - libx265 极致压缩
+- GPU - h264_nvenc 快速
+- GPU - h264_nvenc 高质量
+- GPU - h265_nvenc 高压缩
+- GPU - av1_nvenc 极致压缩
 
-### Pipeline Diagram
-![Transcription Pipeline](https://github.com/user-attachments/assets/1d8c63ac-72a4-4a0b-9db0-e03695dcf088)
+AV1 压缩效率较高，但播放器兼容性低于 H.264/H.265。面向系统播放器、旧设备或通用分发时，优先选择 H.264。
 
-# Installation and Running
+## 环境要求
 
-- ## Running with Pinokio
+- Windows 10/11
+- Python 3.10 至 3.12
+- FFmpeg
+- NVIDIA GPU 为可选项；CPU 编码和 CPU 转写仍可使用
 
-The app is able to run with [Pinokio](https://github.com/pinokiocomputer/pinokio).
+依赖安装方式沿用上游项目。首次使用可运行 `Install.bat`，安装过程会在项目目录创建 `venv`。
 
-1. Install [Pinokio Software](https://program.pinokio.computer/#/?id=install).
-2. Open the software and search for Whisper-WebUI and install it.
-3. Start the Whisper-WebUI and connect to the `http://localhost:7860`.
+## 启动
 
-- ## Running with Docker 
+仓库内提供了本机启动脚本：
 
-1. Install and launch [Docker-Desktop](https://www.docker.com/products/docker-desktop/).
-
-2. Git clone the repository
-
-```sh
-git clone https://github.com/jhj0517/Whisper-WebUI.git
+```bat
+scripts\start_whisper_webui.bat
 ```
 
-3. Build the image ( Image is about 7GB~ )
+该脚本当前按本机环境使用：
 
-```sh
-docker compose build 
+```text
+项目目录：D:\Projects\Whisper-WebUI
+FFmpeg：D:\Tools\ffmpeg\bin
+访问地址：http://127.0.0.1:7860
 ```
 
-4. Run the container 
+在其他目录或电脑使用时，请先调整脚本中的项目路径与 FFmpeg 路径。也可以使用上游通用入口 `start-webui.bat`。
 
-```sh
-docker compose up
+## 输出目录
+
+```text
+outputs/
+├─ subtitles/<model_name>/<source_stem>.txt|srt|vtt
+├─ burned_subtitles/<encoding_profile_suffix>/*.mp4
+└─ logs/
 ```
 
-5. Connect to the WebUI with your browser at `http://localhost:7860`
+模型、虚拟环境、转写结果、烧录视频和测试媒体均通过 `.gitignore` 排除，不包含在仓库中。
 
-If needed, update the [`docker-compose.yaml`](https://github.com/jhj0517/Whisper-WebUI/blob/master/docker-compose.yaml) to match your environment.
+## 文档
 
-- ## Run Locally
+- [本地部署与使用说明](docs/video_transcribe_README.md)
+- [定制功能说明](docs/customizations/Whisper-WebUI_custom_video_tool_README.md)
+- [上游 Whisper-WebUI](https://github.com/jhj0517/Whisper-WebUI)
 
-### Prerequisite
-To run this WebUI, you need to have `git`, `3.10 <= python <= 3.12`, `FFmpeg`.
+## 许可与致谢
 
-**Edit `--extra-index-url` in the [`requirements.txt`](https://github.com/jhj0517/Whisper-WebUI/blob/master/requirements.txt) to match your device.<br>** 
-By default, the WebUI assumes you're using an Nvidia GPU and **CUDA 12.8.** If you're using Intel or another CUDA version, read the [`requirements.txt`](https://github.com/jhj0517/Whisper-WebUI/blob/master/requirements.txt) and edit `--extra-index-url`.
-
-Please follow the links below to install the necessary software:
-- git : [https://git-scm.com/downloads](https://git-scm.com/downloads)
-- python : [https://www.python.org/downloads/](https://www.python.org/downloads/) **`3.10 ~ 3.12` is recommended.** 
-- FFmpeg :  [https://ffmpeg.org/download.html](https://ffmpeg.org/download.html)
-- CUDA : [https://developer.nvidia.com/cuda-downloads](https://developer.nvidia.com/cuda-downloads)
-
-After installing FFmpeg, **make sure to add the `FFmpeg/bin` folder to your system PATH!**
-
-### Installation Using the Script Files
-
-1. git clone this repository
-```shell
-git clone https://github.com/jhj0517/Whisper-WebUI.git
-```
-2. Run `install.bat` or `install.sh` to install dependencies. (It will create a `venv` directory and install dependencies there.)
-3. Start WebUI with `start-webui.bat` or `start-webui.sh` (It will run `python app.py` after activating the venv)
-
-And you can also run the project with command line arguments if you like to, see [wiki](https://github.com/jhj0517/Whisper-WebUI/wiki/Command-Line-Arguments) for a guide to arguments.
-
-# VRAM Usages
-This project is integrated with [faster-whisper](https://github.com/guillaumekln/faster-whisper) by default for better VRAM usage and transcription speed.
-
-According to faster-whisper, the efficiency of the optimized whisper model is as follows: 
-| Implementation    | Precision | Beam size | Time  | Max. GPU memory | Max. CPU memory |
-|-------------------|-----------|-----------|-------|-----------------|-----------------|
-| openai/whisper    | fp16      | 5         | 4m30s | 11325MB         | 9439MB          |
-| faster-whisper    | fp16      | 5         | 54s   | 4755MB          | 3244MB          |
-
-If you want to use an implementation other than faster-whisper, use `--whisper_type` arg and the repository name.<br>
-Read [wiki](https://github.com/jhj0517/Whisper-WebUI/wiki/Command-Line-Arguments) for more info about CLI args.
-
-If you want to use a fine-tuned model, manually place the models in `models/Whisper/` corresponding to the implementation.
-
-Alternatively, if you enter the huggingface repo id (e.g, [deepdml/faster-whisper-large-v3-turbo-ct2](https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2)) in the "Model" dropdown, it will be automatically downloaded in the directory.
-
-![image](https://github.com/user-attachments/assets/76487a46-b0a5-4154-b735-ded73b2d83d4)
-
-# REST API
-If you're interested in deploying this app as a REST API, please check out [/backend](https://github.com/jhj0517/Whisper-WebUI/tree/master/backend).
-
-## TODO🗓
-
-- [x] Add DeepL API translation
-- [x] Add NLLB Model translation
-- [x] Integrate with faster-whisper
-- [x] Integrate with insanely-fast-whisper
-- [x] Integrate with whisperX ( Only speaker diarization part )
-- [x] Add background music separation pre-processing with [UVR](https://github.com/Anjok07/ultimatevocalremovergui)  
-- [x] Add fast api script
-- [ ] Add CLI usages
-- [ ] Support real-time transcription for microphone
-
-### Translation 🌐
-Any PRs that translate the language into [translation.yaml](https://github.com/jhj0517/Whisper-WebUI/blob/master/configs/translation.yaml) would be greatly appreciated!
+本项目是 [jhj0517/Whisper-WebUI](https://github.com/jhj0517/Whisper-WebUI) 的定制版本，继续遵循仓库中的 [Apache License 2.0](LICENSE)。感谢上游项目及其贡献者。

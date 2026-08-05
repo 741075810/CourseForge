@@ -1,4 +1,5 @@
 import os
+import re
 import whisper
 import ctranslate2
 import gradio as gr
@@ -79,7 +80,7 @@ class BaseTranscriptionPipeline(ABC):
     def run(self,
             audio: Union[str, BinaryIO, np.ndarray],
             progress: gr.Progress = gr.Progress(),
-            file_format: str = "SRT",
+            file_format: Union[str, List[str]] = "SRT",
             add_timestamp: bool = True,
             progress_callback: Optional[Callable] = None,
             *pipeline_params,
@@ -218,10 +219,12 @@ class BaseTranscriptionPipeline(ABC):
                         input_folder_path: Optional[str] = None,
                         include_subdirectory: Optional[str] = None,
                         save_same_dir: Optional[str] = None,
-                        file_format: str = "SRT",
+                        file_format: Union[str, List[str]] = "SRT",
                         add_timestamp: bool = True,
                         progress=gr.Progress(),
                         *pipeline_params,
+                        status_callback: Optional[Callable] = None,
+                        stop_requested: Optional[Callable] = None,
                         ) -> Tuple[str, List]:
         """
         Write subtitle file from Files
@@ -256,6 +259,7 @@ class BaseTranscriptionPipeline(ABC):
             Output file path to return to gr.Files()
         """
         try:
+            file_formats = self.normalize_file_formats(file_format)
             params = TranscriptionPipelineParams.from_list(list(pipeline_params))
             writer_options = {
                 "highlight_words": True if params.whisper.word_timestamps else False
@@ -269,37 +273,80 @@ class BaseTranscriptionPipeline(ABC):
                 files = [file.name for file in files]
 
             files_info = {}
-            for file in files:
+            file_count = len(files)
+            model_dir_name = self.safe_output_component(params.whisper.model_size)
+            subtitles_root = os.path.join(self.output_dir, "subtitles", model_dir_name)
+            os.makedirs(subtitles_root, exist_ok=True)
+            for file_index, file in enumerate(files):
+                if stop_requested is not None and stop_requested():
+                    break
+
+                def update_status(file_progress):
+                    if status_callback is not None:
+                        status_callback((file_index + file_progress) / file_count)
+
                 transcribed_segments, time_for_task = self.run(
                     file,
                     progress,
-                    file_format,
+                    file_formats,
                     add_timestamp,
-                    None,
+                    update_status,
                     *pipeline_params,
                 )
 
+                if stop_requested is not None and stop_requested():
+                    break
+
                 file_name, file_ext = os.path.splitext(os.path.basename(file))
+                output_file_name = self.unique_output_file_name(
+                    subtitles_root,
+                    safe_filename(file_name),
+                    file_formats,
+                    add_timestamp
+                )
                 if save_same_dir and input_folder_path:
-                    output_dir = os.path.dirname(file)
-                    subtitle, file_path = generate_file(
-                        output_dir=output_dir,
-                        output_file_name=file_name,
-                        output_format=file_format,
+                    same_dir_output = os.path.dirname(file)
+                    for output_format in file_formats:
+                        generate_file(
+                            output_dir=same_dir_output,
+                            output_file_name=file_name,
+                            output_format=output_format,
+                            result=transcribed_segments,
+                            add_timestamp=add_timestamp,
+                            **writer_options
+                        )
+
+                output_files = []
+                subtitle = ""
+                for output_format in file_formats:
+                    content, file_path = generate_file(
+                        output_dir=subtitles_root,
+                        output_file_name=output_file_name,
+                        output_format=output_format,
                         result=transcribed_segments,
-                        add_timestamp=add_timestamp,
+                        add_timestamp=False,
                         **writer_options
                     )
+                    if not subtitle:
+                        subtitle = content
+                    output_files.append(file_path)
+                files_info[file_name] = {
+                    "subtitle": subtitle,
+                    "time_for_task": time_for_task,
+                    "paths": output_files,
+                    "output_dir": subtitles_root
+                }
 
-                subtitle, file_path = generate_file(
-                    output_dir=self.output_dir,
-                    output_file_name=file_name,
-                    output_format=file_format,
-                    result=transcribed_segments,
-                    add_timestamp=add_timestamp,
-                    **writer_options
-                )
-                files_info[file_name] = {"subtitle": read_file(file_path), "time_for_task": time_for_task, "path": file_path}
+            if stop_requested is not None and stop_requested():
+                partial_files = [
+                    path
+                    for info in files_info.values()
+                    for path in info["paths"]
+                ]
+                message = "已请求停止生成字幕。当前文件推理完成后已停止后续处理。"
+                if partial_files:
+                    message += f"\n已完成文件：{len(partial_files)} 个。"
+                return message, partial_files
 
             total_result = ''
             total_time = 0
@@ -309,8 +356,19 @@ class BaseTranscriptionPipeline(ABC):
                 total_result += f'{info["subtitle"]}'
                 total_time += info["time_for_task"]
 
-            result_str = f"Done in {self.format_time(total_time)}! Subtitle is in the outputs folder.\n\n{total_result}"
-            result_file_path = [info['path'] for info in files_info.values()]
+            output_directories = "\n".join(
+                f"字幕输出目录：{info['output_dir']}"
+                for info in files_info.values()
+            )
+            result_str = (
+                f"Done in {self.format_time(total_time)}!\n"
+                f"{output_directories}\n\n{total_result}"
+            )
+            result_file_path = [
+                path
+                for info in files_info.values()
+                for path in info["paths"]
+            ]
 
             return result_str, result_file_path
 
@@ -319,7 +377,7 @@ class BaseTranscriptionPipeline(ABC):
 
     def transcribe_mic(self,
                        mic_audio: str,
-                       file_format: str = "SRT",
+                       file_format: Union[str, List[str]] = "SRT",
                        add_timestamp: bool = True,
                        progress=gr.Progress(),
                        *pipeline_params,
@@ -348,6 +406,8 @@ class BaseTranscriptionPipeline(ABC):
             Output file path to return to gr.Files()
         """
         try:
+            is_legacy_single_format = isinstance(file_format, str)
+            file_formats = self.normalize_file_formats(file_format)
             params = TranscriptionPipelineParams.from_list(list(pipeline_params))
             writer_options = {
                 "highlight_words": True if params.whisper.word_timestamps else False
@@ -357,7 +417,7 @@ class BaseTranscriptionPipeline(ABC):
             transcribed_segments, time_for_task = self.run(
                 mic_audio,
                 progress,
-                file_format,
+                file_formats,
                 add_timestamp,
                 None,
                 *pipeline_params,
@@ -365,23 +425,29 @@ class BaseTranscriptionPipeline(ABC):
             progress(1, desc="Completed!")
 
             file_name = "Mic"
-            subtitle, file_path = generate_file(
-                output_dir=self.output_dir,
-                output_file_name=file_name,
-                output_format=file_format,
-                result=transcribed_segments,
-                add_timestamp=add_timestamp,
-                **writer_options
-            )
+            subtitle = ""
+            file_paths = []
+            for output_format in file_formats:
+                content, file_path = generate_file(
+                    output_dir=self.output_dir,
+                    output_file_name=file_name,
+                    output_format=output_format,
+                    result=transcribed_segments,
+                    add_timestamp=add_timestamp,
+                    **writer_options
+                )
+                if not subtitle:
+                    subtitle = content
+                file_paths.append(file_path)
 
             result_str = f"Done in {self.format_time(time_for_task)}! Subtitle file is in the outputs folder.\n\n{subtitle}"
-            return result_str, file_path
+            return result_str, file_paths[0] if is_legacy_single_format else file_paths
         except Exception as e:
             raise RuntimeError(f"Error transcribing mic: {e}") from e
 
     def transcribe_youtube(self,
                            youtube_link: str,
-                           file_format: str = "SRT",
+                           file_format: Union[str, List[str]] = "SRT",
                            add_timestamp: bool = True,
                            progress=gr.Progress(),
                            *pipeline_params,
@@ -410,6 +476,8 @@ class BaseTranscriptionPipeline(ABC):
             Output file path to return to gr.Files()
         """
         try:
+            is_legacy_single_format = isinstance(file_format, str)
+            file_formats = self.normalize_file_formats(file_format)
             params = TranscriptionPipelineParams.from_list(list(pipeline_params))
             writer_options = {
                 "highlight_words": True if params.whisper.word_timestamps else False
@@ -422,7 +490,7 @@ class BaseTranscriptionPipeline(ABC):
             transcribed_segments, time_for_task = self.run(
                 audio,
                 progress,
-                file_format,
+                file_formats,
                 add_timestamp,
                 None,
                 *pipeline_params,
@@ -431,21 +499,27 @@ class BaseTranscriptionPipeline(ABC):
             progress(1, desc="Completed!")
 
             file_name = safe_filename(yt.title)
-            subtitle, file_path = generate_file(
-                output_dir=self.output_dir,
-                output_file_name=file_name,
-                output_format=file_format,
-                result=transcribed_segments,
-                add_timestamp=add_timestamp,
-                **writer_options
-            )
+            subtitle = ""
+            file_paths = []
+            for output_format in file_formats:
+                content, file_path = generate_file(
+                    output_dir=self.output_dir,
+                    output_file_name=file_name,
+                    output_format=output_format,
+                    result=transcribed_segments,
+                    add_timestamp=add_timestamp,
+                    **writer_options
+                )
+                if not subtitle:
+                    subtitle = content
+                file_paths.append(file_path)
 
             result_str = f"Done in {self.format_time(time_for_task)}! Subtitle file is in the outputs folder.\n\n{subtitle}"
 
             if os.path.exists(audio):
                 os.remove(audio)
 
-            return result_str, file_path
+            return result_str, file_paths[0] if is_legacy_single_format else file_paths
 
         except Exception as e:
             raise RuntimeError(f"Error transcribing youtube: {e}") from e
@@ -547,6 +621,47 @@ class BaseTranscriptionPipeline(ABC):
                 os.remove(file_path)
 
     @staticmethod
+    def normalize_file_formats(file_format: Union[str, List[str]]) -> List[str]:
+        """Normalize legacy single-format values and multi-select values."""
+        formats = [file_format] if isinstance(file_format, str) else file_format
+        formats = formats or ["srt"]
+
+        normalized_formats = []
+        for output_format in formats:
+            normalized = output_format.strip().lower().replace(".", "")
+            normalized = "vtt" if normalized == "webvtt" else normalized
+            if normalized not in normalized_formats:
+                normalized_formats.append(normalized)
+        return normalized_formats
+
+    @staticmethod
+    def safe_output_component(value: str) -> str:
+        """Return a Windows-safe directory component."""
+        safe_value = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", str(value).strip())
+        return safe_value.strip("._") or "unknown"
+
+    @staticmethod
+    def unique_output_file_name(
+        output_dir: str,
+        source_stem: str,
+        file_formats: List[str],
+        add_timestamp: bool,
+    ) -> str:
+        """Return one non-conflicting basename shared by all selected formats."""
+        base_name = source_stem
+        if add_timestamp:
+            base_name += f"-{datetime.now().strftime('%m%d%H%M%S')}"
+        candidate = base_name
+        index = 1
+        while any(
+            os.path.exists(os.path.join(output_dir, f"{candidate}.{output_format}"))
+            for output_format in file_formats
+        ):
+            candidate = f"{base_name}_{index:03d}"
+            index += 1
+        return candidate
+
+    @staticmethod
     def validate_gradio_values(params: TranscriptionPipelineParams):
         """
         Validate gradio specific values that can't be displayed as None in the UI.
@@ -579,7 +694,7 @@ class BaseTranscriptionPipeline(ABC):
     @staticmethod
     def cache_parameters(
         params: TranscriptionPipelineParams,
-        file_format: str = "SRT",
+        file_format: Union[str, List[str]] = "SRT",
         add_timestamp: bool = True
     ):
         """Cache parameters to the yaml file"""

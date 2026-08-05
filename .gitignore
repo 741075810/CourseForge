@@ -2,6 +2,16 @@
 *.png
 *.mp4
 *.mp3
+*.mkv
+*.wmv
+*.avi
+*.mov
+*.flv
+*.srt
+*.vtt
+*.ass
+*.log
+*.diff
 **/.env
 **/.idea/
 **/.pytest_cache/
@@ -9,5 +19,6 @@
 **/__pycache__/
 outputs/
 models/
+docs/customizations/archive/
 modules/yt_tmp.wav
 configs/default_parameters.yaml
